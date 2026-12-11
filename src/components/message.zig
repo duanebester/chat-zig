@@ -17,6 +17,7 @@ const state_mod = @import("../state.zig");
 const theme_mod = @import("../theme.zig");
 const constants = @import("constants.zig");
 const icon = @import("icon.zig").icon;
+const genui = @import("../genui.zig");
 
 const AppState = state_mod.AppState;
 const Message = state_mod.Message;
@@ -63,7 +64,14 @@ pub const MessageRow = struct {
                 }
                 return total;
             },
-            .assistant, .system => {
+            .assistant => {
+                // A Gen UI reply's height is known once it has drawn; until
+                // then, and at a new width, its source text stands in.
+                if (msg.genui_height > 0 and msg.genui_width == width) return msg.genui_height;
+                const text_width = @max(0, width - ASSISTANT_PADDING_X * 2);
+                return cx.measureText(msg.getText(), message_text, text_width).height;
+            },
+            .system => {
                 const text_width = @max(0, width - ASSISTANT_PADDING_X * 2);
                 return cx.measureText(msg.getText(), message_text, text_width).height;
             },
@@ -76,16 +84,84 @@ pub const MessageRow = struct {
         const t = theme_mod.get(s.theme);
         switch (msg.role) {
             .user => renderUser(cx, msg, t),
-            .assistant, .system => cx.render(ui.box(.{ .style = .{
+            .assistant => if (!renderGenUI(cx, self.index)) renderPlain(cx, msg, t),
+            .system => renderPlain(cx, msg, t),
+        }
+    }
+};
+
+fn renderPlain(cx: *Cx, msg: *const Message, t: theme_mod.Theme) void {
+    cx.render(ui.box(.{ .style = .{
                 .width = .{ .grow = 1 },
                 .height = .{ .grow = 1 },
                 .padding = .symmetric(ASSISTANT_PADDING_X, 0),
             } }, .{
-                MessageText{ .text = msg.getText(), .color = t.text_secondary },
-            })),
+        MessageText{ .text = msg.getText(), .color = t.text_secondary },
+    }));
+}
+
+/// Draws an assistant reply as Gen UI, or returns false when it has no UI to
+/// draw: no free slot this frame, or text that does not build a root.
+fn renderGenUI(cx: *Cx, index: u32) bool {
+    const s = cx.state(AppState);
+    const msg = s.getMessageMut(index).?;
+    std.debug.assert(msg.role == .assistant);
+    const streaming = s.streaming_message_idx == index;
+    const slot = s.genui_pool.acquire(.{
+        .seq = s.seqOf(index),
+        .text = msg.getText(),
+        .complete = !streaming,
+        .now_ns = cx.now(),
+    }) orelse return false;
+    const reply = &s.genui_pool.replies[slot];
+    if (!genui.drawsUI(reply)) return false;
+
+    // The reply sizes to its content inside a keyed box, whose drawn height
+    // the next frame's `height` uses. The row around it has a fixed height.
+    const key: gooey.Key = .{ .name = "genui" };
+    // The box grows to the row's width, the width `height` is asked at.
+    if (cx.bounds(cx.id(key))) |drawn| {
+        std.debug.assert(drawn.height >= 0);
+        if (drawn.height != msg.genui_height or drawn.width != msg.genui_width) {
+            msg.genui_height = drawn.height;
+            msg.genui_width = drawn.width;
+            cx.requestRenderAfter(0);
         }
     }
+    cx.render(ui.box(.{ .key = key, .style = .{
+        .width = .{ .grow = 1 },
+        .padding = .symmetric(ASSISTANT_PADDING_X, 0),
+    } }, .{GenUIReply{ .slot = slot }}));
+    return true;
+}
+
+const GenUIReply = struct {
+    slot: u32,
+
+    pub fn render(self: GenUIReply, cx: *Cx) void {
+        std.debug.assert(self.slot < genui.slot_count);
+        const s = cx.state(AppState);
+        _ = s.genui_pool.replies[self.slot].render(cx, pressHandler(cx, self.slot));
+    }
 };
+
+/// `Reply.render` sets the handler's argument to the button's ordinal, so the
+/// slot is in the method: one per slot.
+fn pressHandler(cx: *Cx, slot: u32) gooey.Handler {
+    std.debug.assert(slot < genui.slot_count);
+    inline for (0..genui.slot_count) |candidate| {
+        if (candidate == slot) return cx.on(Press(candidate).press, .{ .arg = @as(u32, 0) });
+    }
+    unreachable;
+}
+
+fn Press(comptime slot: u32) type {
+    return struct {
+        fn press(s: *AppState, ordinal: u32, effects: *gooey.Effects) void {
+            s.pressGenUI(slot, ordinal, effects);
+        }
+    };
+}
 
 fn renderUser(cx: *Cx, msg: *const Message, t: theme_mod.Theme) void {
     cx.render(ui.box(.{ .style = .{

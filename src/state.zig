@@ -32,6 +32,7 @@ const session_log_mod = @import("session_log.zig");
 const SessionLog = session_log_mod.SessionLog;
 
 const jobs = @import("jobs.zig");
+const genui = @import("genui.zig");
 const theme_mod = @import("theme.zig");
 
 // =============================================================================
@@ -58,10 +59,9 @@ const ATTACHABLE_EXTENSIONS = [_][]const u8{
     "txt", "md", "json", "csv", "png", "jpg", "jpeg", "gif", "webp", "pdf",
 };
 
-pub const CHAT_SYSTEM_INSTRUCTION =
-    "Respond in plain text only. Do not use Markdown or other markup. " ++
-    "Do not use headings, bullet points, numbered lists, emphasis markers, backticks, code fences, or Markdown links. " ++
-    "Keep responses readable with plain sentences, line breaks, and indentation only.";
+/// Every reply is Gen UI: upstream OpenUI's prompt for the standard catalog,
+/// so prose goes in `Text` components and the transcript draws native UI.
+pub const CHAT_SYSTEM_INSTRUCTION = genui.system_prompt;
 
 const DEFAULT_DEVICE_MARKER = "\xe2\x97\x8f ";
 
@@ -283,6 +283,10 @@ pub const Message = struct {
     /// Optional attached file name (just the filename, not full path).
     attached_file: [MAX_ATTACHED_FILENAME_LEN]u8 = undefined,
     attached_file_len: usize = 0,
+    /// An assistant reply's Gen UI height as last drawn, and the row width it
+    /// was drawn at; 0 until the row first draws.
+    genui_height: f32 = 0,
+    genui_width: f32 = 0,
 
     pub fn getText(self: *const Message) []const u8 {
         return self.content[0..self.content_len];
@@ -461,6 +465,9 @@ pub const AppState = struct {
     /// `addMessage` returned this value on the first delta.
     streaming_message_seq: ?u64 = null,
 
+    /// The Gen UI replies lent to assistant rows in view (see `genui.zig`).
+    genui_pool: genui.Pool = undefined,
+
     // =========================================================================
     // Initialization
     // =========================================================================
@@ -471,6 +478,7 @@ pub const AppState = struct {
     /// again.
     pub fn init(self: *Self, init_options: gooey.Init, _: *Effects) void {
         self.io = init_options.io;
+        self.genui_pool.initInPlace();
         self.microphone.refresh();
 
         const api_key = init_options.environ.get("ANTHROPIC_API_KEY");
@@ -552,7 +560,46 @@ pub const AppState = struct {
         return &self.messages[idx];
     }
 
+    pub fn getMessageMut(self: *Self, i: usize) ?*Message {
+        if (i >= self.message_count) return null;
+        std.debug.assert(i < MAX_MESSAGES);
+        return &self.messages[(self.message_head + i) % MAX_MESSAGES];
+    }
+
+    /// The `seq` of the message at index `i`: the ring holds the newest
+    /// `message_count` of `messages_total`.
+    pub fn seqOf(self: *const Self, i: usize) u64 {
+        std.debug.assert(i < self.message_count);
+        std.debug.assert(self.message_count <= self.messages_total);
+        return self.messages_total - self.message_count + i;
+    }
+
+    /// A generated Button in the reply in Gen UI `slot` was clicked. Each
+    /// `@ToAssistant` sends its message as the user's next turn, as upstream's
+    /// chat does; its hidden context is logged, not sent. `@OpenUrl` is
+    /// logged, since Gooey has no open-URL effect yet.
+    pub fn pressGenUI(self: *Self, slot: u32, ordinal: u32, effects: *Effects) void {
+        std.debug.assert(slot < genui.slot_count);
+        const reply = &self.genui_pool.replies[slot];
+        const outcome = reply.press(ordinal);
+        for (outcome.external()) |step| {
+            const arg = if (step.args.len > 0) reply.argText(step.args[0]) else null;
+            if (std.mem.eql(u8, step.name, "ToAssistant")) {
+                const message = arg orelse continue;
+                if (step.args.len > 1) log.info("ToAssistant context dropped", .{});
+                const len = @min(message.len, MAX_INPUT_LEN);
+                @memcpy(self.input_text[0..len], message[0..len]);
+                self.input_slice = self.input_text[0..len];
+                self.sendMessage(effects);
+            } else {
+                log.info("Gen UI step {s}({s}) is not supported", .{ step.name, arg orelse "" });
+            }
+        }
+    }
+
     pub fn clearMessages(self: *Self) void {
+        // Seqs restart or jump after a clear, so no slot may keep its message.
+        self.genui_pool.forget();
         self.message_count = 0;
         self.message_head = 0;
         self.error_message = null;

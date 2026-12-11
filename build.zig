@@ -41,6 +41,7 @@ pub fn build(b: *std.Build) void {
     });
     const gooey_mod = gooey_dep.module("gooey");
     const gooey_components_mod = gooey_dep.module("gooey-components");
+    const gooey_openui_mod = gooey_dep.module("gooey-openui");
 
     // =========================================================================
     // Executable
@@ -53,6 +54,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "gooey", .module = gooey_mod },
             .{ .name = "gooey-components", .module = gooey_components_mod },
+            .{ .name = "gooey-openui", .module = gooey_openui_mod },
         },
     });
 

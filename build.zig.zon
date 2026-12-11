@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .gooey = .{
-            .url = "git+https://github.com/duanebester/gooey?ref=v0.6.8#a585b31ae92677175aa3da8c2df68adb585e658e",
-            .hash = "gooey-0.6.8-uPBZ7hlSUwDShqO0UwcPyeEWmteR97zsb3TxZBVS2Jxv",
+            .url = "git+https://github.com/duanebester/gooey#a30d5908a3a897b631ce7df1ebaa608c317766e1",
+            .hash = "gooey-0.6.11-uPBZ7kbcZgCNFDdnukNPjbVv4dJfuNq0LKNBEz0YOJL9",
         },
     },
     .paths = .{

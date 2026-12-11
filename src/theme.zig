@@ -379,6 +379,8 @@ fn gooeyTheme(comptime t: Theme) gooey.Theme {
         .muted = t.text_placeholder,
         .border = t.border_input,
         .border_focus = focus_ring,
+        // Links in `ui.rich` spans, such as a Gen UI reply's: the accent.
+        .link = t.primary,
     };
     // `Select` paints its menu (`surface`) and hovered rows (`overlay`) over
     // other controls, so both must be opaque or the controls show through.
